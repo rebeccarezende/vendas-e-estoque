@@ -1,0 +1,468 @@
+// build.gradle (Project level)
+buildscript {
+    dependencies {
+        classpath 'com.google.gms:google-services:4.3.15'
+    }
+}
+
+// build.gradle (App level)
+plugins {
+    id 'com.android.application'
+    id 'kotlin-android'
+    id 'com.google.gms.google-services'
+}
+
+dependencies {
+    implementation 'com.google.firebase:firebase-database-ktx:20.2.2'
+    implementation 'com.google.firebase:firebase-auth-ktx:22.1.1'
+    implementation 'androidx.recyclerview:recyclerview:1.3.1'
+    implementation 'com.google.android.material:material:1.9.0'
+}
+
+// =====================================
+// MODELS
+// =====================================
+
+data class Produto(
+    val id: String = "",
+    val nome: String = "",
+    val descricao: String = "",
+    val preco: Double = 0.0,
+    val quantidadeEstoque: Int = 0,
+    val categoria: String = ""
+)
+
+data class Venda(
+    val id: String = "",
+    val produtoId: String = "",
+    val produtoNome: String = "",
+    val quantidade: Int = 0,
+    val valorTotal: Double = 0.0,
+    val data: Long = System.currentTimeMillis(),
+    val cliente: String = ""
+)
+
+// =====================================
+// FIREBASE MANAGER
+// =====================================
+
+import com.google.firebase.database.*
+import com.google.firebase.database.ktx.database
+import com.google.firebase.ktx.Firebase
+
+class FirebaseManager {
+    private val database: DatabaseReference = Firebase.database.reference
+    
+    // Produtos
+    fun adicionarProduto(produto: Produto, callback: (Boolean, String) -> Unit) {
+        val key = database.child("produtos").push().key ?: return
+        val produtoComId = produto.copy(id = key)
+        
+        database.child("produtos").child(key).setValue(produtoComId)
+            .addOnSuccessListener { callback(true, "Produto adicionado com sucesso!") }
+            .addOnFailureListener { callback(false, "Erro: ${it.message}") }
+    }
+    
+    fun obterProdutos(callback: (List<Produto>) -> Unit) {
+        database.child("produtos").addValueEventListener(object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val produtos = mutableListOf<Produto>()
+                snapshot.children.forEach {
+                    it.getValue(Produto::class.java)?.let { prod -> produtos.add(prod) }
+                }
+                callback(produtos)
+            }
+            
+            override fun onCancelled(error: DatabaseError) {
+                callback(emptyList())
+            }
+        })
+    }
+    
+    fun atualizarEstoque(produtoId: String, novaQuantidade: Int, callback: (Boolean) -> Unit) {
+        database.child("produtos").child(produtoId).child("quantidadeEstoque")
+            .setValue(novaQuantidade)
+            .addOnSuccessListener { callback(true) }
+            .addOnFailureListener { callback(false) }
+    }
+    
+    // Vendas
+    fun registrarVenda(venda: Venda, callback: (Boolean, String) -> Unit) {
+        val key = database.child("vendas").push().key ?: return
+        val vendaComId = venda.copy(id = key)
+        
+        database.child("vendas").child(key).setValue(vendaComId)
+            .addOnSuccessListener { callback(true, "Venda registrada!") }
+            .addOnFailureListener { callback(false, "Erro: ${it.message}") }
+    }
+    
+    fun obterVendas(callback: (List<Venda>) -> Unit) {
+        database.child("vendas").orderByChild("data")
+            .addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val vendas = mutableListOf<Venda>()
+                    snapshot.children.forEach {
+                        it.getValue(Venda::class.java)?.let { v -> vendas.add(v) }
+                    }
+                    callback(vendas.reversed())
+                }
+                
+                override fun onCancelled(error: DatabaseError) {
+                    callback(emptyList())
+                }
+            })
+    }
+}
+
+// =====================================
+// MAIN ACTIVITY
+// =====================================
+
+import android.os.Bundle
+import android.widget.*
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.tabs.TabLayout
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.*
+
+class MainActivity : AppCompatActivity() {
+    private val firebaseManager = FirebaseManager()
+    private lateinit var recyclerView: RecyclerView
+    private lateinit var tabLayout: TabLayout
+    private lateinit var btnAdicionar: Button
+    
+    private val produtos = mutableListOf<Produto>()
+    private val vendas = mutableListOf<Venda>()
+    
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        
+        inicializarViews()
+        carregarDados()
+    }
+    
+    private fun inicializarViews() {
+        recyclerView = findViewById(R.id.recyclerView)
+        tabLayout = findViewById(R.id.tabLayout)
+        btnAdicionar = findViewById(R.id.btnAdicionar)
+        
+        recyclerView.layoutManager = LinearLayoutManager(this)
+        
+        tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab?) {
+                when(tab?.position) {
+                    0 -> mostrarProdutos()
+                    1 -> mostrarVendas()
+                }
+            }
+            override fun onTabUnselected(tab: TabLayout.Tab?) {}
+            override fun onTabReselected(tab: TabLayout.Tab?) {}
+        })
+        
+        btnAdicionar.setOnClickListener {
+            when(tabLayout.selectedTabPosition) {
+                0 -> mostrarDialogProduto()
+                1 -> mostrarDialogVenda()
+            }
+        }
+    }
+    
+    private fun carregarDados() {
+        firebaseManager.obterProdutos { prods ->
+            produtos.clear()
+            produtos.addAll(prods)
+            if (tabLayout.selectedTabPosition == 0) mostrarProdutos()
+        }
+        
+        firebaseManager.obterVendas { vends ->
+            vendas.clear()
+            vendas.addAll(vends)
+            if (tabLayout.selectedTabPosition == 1) mostrarVendas()
+        }
+    }
+    
+    private fun mostrarProdutos() {
+        val adapter = ProdutosAdapter(produtos) { produto ->
+            mostrarOpcosProduto(produto)
+        }
+        recyclerView.adapter = adapter
+    }
+    
+    private fun mostrarVendas() {
+        val adapter = VendasAdapter(vendas)
+        recyclerView.adapter = adapter
+    }
+    
+    private fun mostrarDialogProduto(produto: Produto? = null) {
+        val dialog = AlertDialog.Builder(this)
+        val view = layoutInflater.inflate(R.layout.dialog_produto, null)
+        
+        val etNome = view.findViewById<EditText>(R.id.etNome)
+        val etDescricao = view.findViewById<EditText>(R.id.etDescricao)
+        val etPreco = view.findViewById<EditText>(R.id.etPreco)
+        val etQuantidade = view.findViewById<EditText>(R.id.etQuantidade)
+        val etCategoria = view.findViewById<EditText>(R.id.etCategoria)
+        
+        produto?.let {
+            etNome.setText(it.nome)
+            etDescricao.setText(it.descricao)
+            etPreco.setText(it.preco.toString())
+            etQuantidade.setText(it.quantidadeEstoque.toString())
+            etCategoria.setText(it.categoria)
+        }
+        
+        dialog.setView(view)
+            .setTitle(if (produto == null) "Novo Produto" else "Editar Produto")
+            .setPositiveButton("Salvar") { _, _ ->
+                val novoProduto = Produto(
+                    id = produto?.id ?: "",
+                    nome = etNome.text.toString(),
+                    descricao = etDescricao.text.toString(),
+                    preco = etPreco.text.toString().toDoubleOrNull() ?: 0.0,
+                    quantidadeEstoque = etQuantidade.text.toString().toIntOrNull() ?: 0,
+                    categoria = etCategoria.text.toString()
+                )
+                
+                firebaseManager.adicionarProduto(novoProduto) { sucesso, msg ->
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+    
+    private fun mostrarDialogVenda() {
+        if (produtos.isEmpty()) {
+            Toast.makeText(this, "Adicione produtos primeiro!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        
+        val dialog = AlertDialog.Builder(this)
+        val view = layoutInflater.inflate(R.layout.dialog_venda, null)
+        
+        val spinnerProduto = view.findViewById<Spinner>(R.id.spinnerProduto)
+        val etQuantidade = view.findViewById<EditText>(R.id.etQuantidadeVenda)
+        val etCliente = view.findViewById<EditText>(R.id.etCliente)
+        val tvTotal = view.findViewById<TextView>(R.id.tvTotal)
+        
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, 
+            produtos.map { it.nome })
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinnerProduto.adapter = adapter
+        
+        var produtoSelecionado = produtos[0]
+        spinnerProduto.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+                produtoSelecionado = produtos[pos]
+                calcularTotal()
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        
+        fun calcularTotal() {
+            val qtd = etQuantidade.text.toString().toIntOrNull() ?: 0
+            val total = qtd * produtoSelecionado.preco
+            tvTotal.text = "Total: ${NumberFormat.getCurrencyInstance(Locale("pt", "BR")).format(total)}"
+        }
+        
+        etQuantidade.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) { calcularTotal() }
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        })
+        
+        dialog.setView(view)
+            .setTitle("Nova Venda")
+            .setPositiveButton("Vender") { _, _ ->
+                val quantidade = etQuantidade.text.toString().toIntOrNull() ?: 0
+                
+                if (quantidade > produtoSelecionado.quantidadeEstoque) {
+                    Toast.makeText(this, "Estoque insuficiente!", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                
+                val venda = Venda(
+                    produtoId = produtoSelecionado.id,
+                    produtoNome = produtoSelecionado.nome,
+                    quantidade = quantidade,
+                    valorTotal = quantidade * produtoSelecionado.preco,
+                    cliente = etCliente.text.toString()
+                )
+                
+                firebaseManager.registrarVenda(venda) { sucesso, msg ->
+                    if (sucesso) {
+                        val novoEstoque = produtoSelecionado.quantidadeEstoque - quantidade
+                        firebaseManager.atualizarEstoque(produtoSelecionado.id, novoEstoque) {}
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+    
+    private fun mostrarOpcosProduto(produto: Produto) {
+        AlertDialog.Builder(this)
+            .setTitle(produto.nome)
+            .setItems(arrayOf("Editar", "Ajustar Estoque")) { _, which ->
+                when(which) {
+                    0 -> mostrarDialogProduto(produto)
+                    1 -> ajustarEstoque(produto)
+                }
+            }
+            .show()
+    }
+    
+    private fun ajustarEstoque(produto: Produto) {
+        val input = EditText(this)
+        input.setText(produto.quantidadeEstoque.toString())
+        input.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        
+        AlertDialog.Builder(this)
+            .setTitle("Ajustar Estoque")
+            .setView(input)
+            .setPositiveButton("Salvar") { _, _ ->
+                val novaQtd = input.text.toString().toIntOrNull() ?: 0
+                firebaseManager.atualizarEstoque(produto.id, novaQtd) { sucesso ->
+                    Toast.makeText(this, 
+                        if (sucesso) "Estoque atualizado!" else "Erro ao atualizar",
+                        Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+}
+
+// =====================================
+// ADAPTERS
+// =====================================
+
+class ProdutosAdapter(
+    private val produtos: List<Produto>,
+    private val onClick: (Produto) -> Unit
+) : RecyclerView.Adapter<ProdutosAdapter.ViewHolder>() {
+    
+    class ViewHolder(view: android.view.View) : RecyclerView.ViewHolder(view) {
+        val tvNome: TextView = view.findViewById(R.id.tvProdutoNome)
+        val tvPreco: TextView = view.findViewById(R.id.tvProdutoPreco)
+        val tvEstoque: TextView = view.findViewById(R.id.tvProdutoEstoque)
+    }
+    
+    override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): ViewHolder {
+        val view = android.view.LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_produto, parent, false)
+        return ViewHolder(view)
+    }
+    
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+        val produto = produtos[position]
+        holder.tvNome.text = produto.nome
+        holder.tvPreco.text = NumberFormat.getCurrencyInstance(Locale("pt", "BR"))
+            .format(produto.preco)
+        holder.tvEstoque.text = "Estoque: ${produto.quantidadeEstoque}"
+        holder.itemView.setOnClickListener { onClick(produto) }
+    }
+    
+    override fun getItemCount() = produtos.size
+}
+
+class VendasAdapter(private val vendas: List<Venda>) : 
+    RecyclerView.Adapter<VendasAdapter.ViewHolder>() {
+    
+    class ViewHolder(view: android.view.View) : RecyclerView.ViewHolder(view) {
+        val tvProduto: TextView = view.findViewById(R.id.tvVendaProduto)
+        val tvValor: TextView = view.findViewById(R.id.tvVendaValor)
+        val tvData: TextView = view.findViewById(R.id.tvVendaData)
+    }
+    
+    override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): ViewHolder {
+        val view = android.view.LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_venda, parent, false)
+        return ViewHolder(view)
+    }
+    
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+        val venda = vendas[position]
+        holder.tvProduto.text = "${venda.produtoNome} (${venda.quantidade}x)"
+        holder.tvValor.text = NumberFormat.getCurrencyInstance(Locale("pt", "BR"))
+            .format(venda.valorTotal)
+        holder.tvData.text = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+            .format(Date(venda.data))
+    }
+    
+    override fun getItemCount() = vendas.size
+}
+
+// =====================================
+// LAYOUTS XML
+// =====================================
+
+// res/layout/activity_main.xml
+/*
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+    
+    <com.google.android.material.tabs.TabLayout
+        android:id="@+id/tabLayout"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+        <com.google.android.material.tabs.TabItem
+            android:text="Produtos" />
+        <com.google.android.material.tabs.TabItem
+            android:text="Vendas" />
+    </com.google.android.material.tabs.TabLayout>
+    
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/recyclerView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+    
+    <Button
+        android:id="@+id/btnAdicionar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Adicionar"
+        android:layout_margin="16dp" />
+</LinearLayout>
+*/
+
+// res/layout/item_produto.xml
+/*
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="16dp">
+    
+    <TextView
+        android:id="@+id/tvProdutoNome"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+    
+    <TextView
+        android:id="@+id/tvProdutoPreco"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textSize="16sp" />
+    
+    <TextView
+        android:id="@+id/tvProdutoEstoque"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+</LinearLayout>
+*/
+
+// Adicione os layouts dialog_produto.xml, dialog_venda.xml e item_venda.xml seguindo padrão similar
